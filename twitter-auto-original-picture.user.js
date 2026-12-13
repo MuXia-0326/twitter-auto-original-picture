@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         推特获取原图
 // @namespace    https://github.com/MuXia-0326/twitter-auto-original-picture
-// @version      1.27
+// @version      1.28
 // @description  推特在新标签页打开图片自动原图
 // @author       Mossia
 // @icon         https://raw.githubusercontent.com/MuXia-0326/drawio/master/angri.png
@@ -31,6 +31,7 @@
   let share_url = '';
 
   let userName = '';
+  const imageButtons = new WeakMap();
 
   //载入css样式
   const css = `/* From www.lingdaima.com */
@@ -72,13 +73,13 @@
     position: absolute;
     top: 2px;
     right: 2px;
+    z-index: 2;
   }
   .svgClass {
     display: flex;
   }
 
   .share-btn {
-    display:none;
   }
 
   /* 配置面板样式 */
@@ -354,6 +355,7 @@
     }
   } else if (window.location.hostname === 'twitter.com' || window.location.hostname === 'x.com') {
     document.js_nsfw = setInterval(main, 100);
+    document.addEventListener('click', copy, true);
     // 页面加载完成后根据配置决定是否添加设置按钮
     if (showSettingsBtn) {
       if (document.readyState === 'loading') {
@@ -364,184 +366,96 @@
     }
   }
 
-  let url = '';
-  let createDate = '';
-
   function main() {
+    tweetAdd();
+
     if (userName === '') {
       getUserName();
     }
-
-    tweetAdd();
-    imageDetailsAdd();
-    copy();
   }
 
   function getUserName() {
-    let divs = document.querySelectorAll('button[aria-label="账号菜单"]');
-
-    if (divs.length === 0) {
-      let mobileDivs = document.querySelectorAll('button[data-testid="DashButton_ProfileIcon_Link"]');
-      for (let mobileDiv of mobileDivs) {
-        let mobileName = mobileDiv.getAttribute('aria-label');
-        userName = mobileName.split(' ')[1];
-      }
+    const account = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    if (account) {
+      userName = account.textContent.trim();
+      return;
     }
 
-    for (let div of divs) {
-      if (div.children.length === 3) {
-        let secondDiv = div.children[1];
-        if (secondDiv === null) {
-          continue;
-        }
-
-        let oneDiv = secondDiv.children[0].children[0];
-        let twoDiv = secondDiv.children[0].children[1];
-
-        let likeName = oneDiv.children[0].children[0].children[0].textContent;
-        let name = twoDiv.children[0].children[0].children[0].textContent;
-
-        userName = likeName + '(' + name + ')';
-      } else if (div.children.length === 1) {
-        let oneDiv = div.children[0];
-        if (oneDiv === null) {
-          continue;
-        }
-
-        let nameDiv =
-          oneDiv.children[0].children[1].children[0].children[1].children[0].children[0].children[2].children[0].children[1]
-            .children[0];
-        userName = nameDiv.getAttribute('aria-label');
-      }
-    }
+    const mobileAccount = document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]');
+    userName = mobileAccount?.getAttribute('aria-label')?.trim() || '';
   }
 
-  function copy() {
-    if (copyReplace) {
-      // 替换复制按钮的url
-      let firstChildDiv = document.querySelector('div[data-testid="Dropdown"] > div:nth-child(2)');
-
-      // 确保第一个子元素是一个 div
-      if (firstChildDiv) {
-        firstChildDiv.addEventListener('click', function (e) {
-          navigator.clipboard
-            .readText()
-            .then((text) => {
-              // console.log('剪贴板的内容：', text);
-              if (text.indexOf('fixupx') === -1) {
-                // 修改剪贴板的内容
-                GM_setClipboard(text.replace(/x/g, 'fixupx'), 'text');
-              }
-            })
-            .catch((err) => {
-              console.log('无法读取剪贴板的内容：', err);
-            });
-        });
-      }
+  function copy(event) {
+    if (!copyReplace || !(event.target instanceof Element)) {
+      return;
     }
-  }
-
-  function imageDetailsAdd() {
-    // 图片详情页的按钮
-    let classDetailsName = 'div[data-testid="swipe-to-dismiss"] div[aria-label="图像"]';
-
-    let tempDetails = [...new Set(baseSelector(document, classDetailsName))];
-
-    for (let i = 0; i < tempDetails.length; i++) {
-      setDetailsBtn([tempDetails[i]]);
+    const item = event.target.closest('[role="menuitem"], [data-testid="copyLink"]');
+    if (!item || (item.dataset.testid !== 'copyLink' && !/^(复制链接|複製連結|Copy link)$/i.test(item.textContent.trim()))) {
+      return;
     }
+    // 等原页面处理完点击后再读取链接
+    setTimeout(() => {
+      navigator.clipboard
+        .readText()
+        .then((text) => {
+          const link = new URL(text);
+          if (['x.com', 'twitter.com'].includes(link.hostname) && /\/status\/\d+/.test(link.pathname)) {
+            link.hostname = 'fixupx.com';
+            GM_setClipboard(link.href, 'text');
+          }
+        })
+        .catch((error) => console.error('复制推文链接失败：', error));
+    }, 0);
   }
 
   function tweetAdd() {
-    let tweets = document.querySelectorAll('[data-testid="cellInnerDiv"]');
+    const images = document.querySelectorAll('img[src*="pbs.twimg.com/media/"]');
+    for (const image of images) {
+      const container =
+        image.closest('a[data-engagement-action="media"]') ||
+        image.closest('a[href*="/photo/"]') ||
+        image.closest('[data-testid="tweetPhoto"]') ||
+        image.parentElement;
 
-    for (let tweet of tweets) {
-      let time = tweet.querySelector('time');
-
-      let className = 'div[data-testid="tweetPhoto"]';
-
-      let imageDiv = tweet.querySelector(className);
-      if (imageDiv === null) {
-        continue;
-      }
-
-      let temp = [...new Set(baseSelector(tweet, className))];
-      let like = queryLikeBtn(tweet);
-
-      for (let i = 0; i < temp.length; i++) {
-        setBtn([temp[i]], like, time);
-      }
+      setImageButton(image, container);
     }
   }
 
   function queryLikeBtn(tweet) {
-    let like = null;
-
-    if (
-      tweet.querySelector(
-        'div.css-g5y9jx.r-1kbdv8c.r-18u37iz.r-1oszu61.r-3qxfft.r-n7gxbd.r-1dgieki.r-1efd50x.r-5kkj8d.r-h3s6tt.r-1wtj0ep',
-      )
-    ) {
-      let divs = tweet.querySelector(
-        'div.css-g5y9jx.r-1kbdv8c.r-18u37iz.r-1oszu61.r-3qxfft.r-n7gxbd.r-1dgieki.r-1efd50x.r-5kkj8d.r-h3s6tt.r-1wtj0ep',
-      );
-      like = divs.querySelector('[data-testid="like"]');
-    } else if (tweet.querySelector('div.css-g5y9jx.r-eqz5dr.r-16y2uox.r-1wbh5a2')) {
-      like = tweet
-        .querySelector('div.css-g5y9jx.r-eqz5dr.r-16y2uox.r-1wbh5a2')
-        .children[0].children[1].children[1].querySelector('[data-testid="like"]');
-    }
-
-    return like;
+    return tweet?.querySelector('[data-testid="like"], [data-engagement-action="like"] button[aria-pressed="false"]') || null;
   }
 
-  function baseSelector(parentEle, selector) {
-    let items = parentEle.querySelectorAll(selector);
-    return Array.from(items).filter((item) => {
-      let node = getParentByNum(item, 5).querySelectorAll('div[data-nsfw]');
-      return !(node && node.length > 0);
-    });
-  }
-
-  function setBtn(node, like, time) {
-    for (let container of node) {
-      let images = container.querySelectorAll('img');
-
-      for (let image of images) {
-        let imageUrl = image.getAttribute('src');
-        let classText = image.getAttribute('class') + getRandomIntExclusive(10);
-
-        let buttonHtml = getBtnHtml(classText);
-
-        let parentElement = getParentByNum(image, 5);
-
-        let newUrl = replaceImageSizeName(imageUrl);
-        appendBtn(parentElement, newUrl, buttonHtml, classText, like, time);
+  function setImageButton(image, container) {
+    const previous = imageButtons.get(image);
+    const source = image.getAttribute('src');
+    let newUrl = null;
+    try {
+      const parsed = new URL(source || '', window.location.href);
+      if (parsed.protocol === 'https:' && parsed.hostname === 'pbs.twimg.com' && parsed.pathname.startsWith('/media/')) {
+        newUrl = replaceImageSizeName(parsed.href);
       }
+    } catch (error) {
+      console.error('无法解析图片地址：', error);
     }
+    if (previous && previous.url === newUrl && previous.button.parentElement === container) {
+      return;
+    }
+    previous?.button.remove();
+    imageButtons.delete(image);
+    if (!newUrl || !container) {
+      return;
+    }
+
+    if (getComputedStyle(container).position === 'static') {
+      container.style.position = 'relative';
+    }
+    const button = appendBtn(container, newUrl, image);
+    imageButtons.set(image, { url: newUrl, button });
   }
 
-  function setDetailsBtn(node) {
-    for (let container of node) {
-      let images = container.querySelectorAll('img');
-
-      for (let image of images) {
-        let imageUrl = image.getAttribute('src');
-        let classText = image.getAttribute('class') + getRandomIntExclusive(10);
-
-        let buttonHtml = getBtnHtml(classText);
-
-        let like = getParentByNum(container, 5).querySelector('[data-testid="like"]');
-
-        let newUrl = replaceImageSizeName(imageUrl);
-        appendBtn(container, newUrl, buttonHtml, classText, like);
-      }
-    }
-  }
-
-  function getBtnHtml(classText) {
+  function getBtnHtml() {
     const buttonHtml = `<div class="Btn">
-                <button class="twitter-Btn" id="copy-${classText}">
+                <button type="button" class="twitter-Btn" data-action="copy" aria-label="复制原图链接">
                     <div class="svgClass">
                         <svg t="1694962361717" class="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" p-id="5412" width="20" height="20">
                             <path d="M761.088 715.3152a38.7072 38.7072 0 0 1 0-77.4144 37.4272 37.4272 0 0 0 37.4272-37.4272V265.0112a37.4272 37.4272 0 0 0-37.4272-37.4272H425.6256a37.4272 37.4272 0 0 0-37.4272 37.4272 38.7072 38.7072 0 1 1-77.4144 0 115.0976 115.0976 0 0 1 114.8416-114.8416h335.4624a115.0976 115.0976 0 0 1 114.8416 114.8416v335.4624a115.0976 115.0976 0 0 1-114.8416 114.8416z" p-id="5413" ></path>
@@ -549,7 +463,7 @@
                         </svg>
                     </div>
                 </button>
-                <button class="twitter-Btn" id="download-${classText}">
+                <button type="button" class="twitter-Btn" data-action="download" aria-label="下载原图">
                     <div class="svgClass">
                         <svg t="1694962091616" class="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" p-id="4129" id="mx_n_1694962091617" width="20" height="20">
                             <path d="M160 579.2a28.8 28.8 0 0 1 28.8 28.8v170.672c0 30.4 25.664 56.528 59.2 56.528h528c33.536 0 59.2-26.144 59.2-56.528V608a28.8 28.8 0 0 1 57.6 0v170.672c0 63.856-53.12 114.128-116.8 114.128h-528c-63.68 0-116.8-50.272-116.8-114.128V608a28.8 28.8 0 0 1 28.8-28.8z"  p-id="4130"></path><path d="M540.8 176l0 464a28.8 28.8 0 0 1-57.6 0L483.2 176a28.8 28.8 0 0 1 57.6 0z"  p-id="4131"></path>
@@ -557,7 +471,7 @@
                         </svg>
                     </div>
                 </button>
-                <button class="twitter-Btn share-btn" id="share-${classText}">
+                <button type="button" class="twitter-Btn share-btn" data-action="share" aria-label="分享原图">
                     <div class="svgClass">
                         <svg t="1713618483987" class="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" p-id="2790" width="20" height="20">
                             <path d="M720.020242 809.16812c0-49.233308 39.919175-89.151459 89.151459-89.151459s89.150436 39.918151 89.150436 89.151459c0 49.227168-39.918151 89.159646-89.150436 89.159646S720.020242 858.397335 720.020242 809.16812zM571.433112 214.824717c0-49.234331 39.919175-89.152483 89.151459-89.152483 49.234331 0 89.152483 39.918151 89.152483 89.152483 0 49.232285-39.918151 89.151459-89.152483 89.151459C611.352287 303.976176 571.433112 264.057001 571.433112 214.824717zM125.674792 675.441443c0-82.07018 66.530252-148.586107 148.585083-148.586107 82.056877 0 148.58713 66.515926 148.58713 148.586107 0 82.071204-66.531276 148.58713-148.58713 148.58713C192.205045 824.028573 125.674792 757.511623 125.674792 675.441443zM66.240145 675.441443c0 114.89375 93.142353 208.027917 208.019731 208.027917 81.402985 0 151.8525-46.752814 186.03809-114.870214l200.360284 35.288714-0.073678 5.28026c0 82.07632 66.531276 148.594293 148.58713 148.594293s148.586107-66.517973 148.586107-148.594293c0-82.072227-66.530252-148.586107-148.586107-148.586107-59.507302 0-110.815875 34.927487-134.554532 85.436858l-195.454554-34.403554c2.059915-11.738345 3.119037-23.839965 3.119037-36.174897 0-54.311976-20.822235-103.748922-54.892191-140.779304l180.740434-180.755784c16.309454 6.152117 33.983999 9.503445 52.454676 9.503445 82.056877 0 148.58713-66.514903 148.58713-148.586107 0-82.07018-66.530252-148.58713-148.58713-148.58713-82.055854 0-148.585083 66.51695-148.585083 148.58713 0 41.674145 17.165961 79.32772 44.792159 106.317421L381.013225 496.92056c-31.211862-18.71934-67.703985-29.499871-106.753349-29.499871C159.382499 467.421712 66.240145 560.549739 66.240145 675.441443z" p-id="2791"></path>
@@ -568,32 +482,37 @@
     return buttonHtml;
   }
 
-  function appendBtn(parentElement, newUrl, buttonHtml, classText, like, time) {
+  function appendBtn(parentElement, newUrl, image) {
     // 创建按钮元素
     let button = document.createElement('div');
     button.setAttribute('data-nsfw', 'x');
-    button.innerHTML = buttonHtml;
+    button.innerHTML = getBtnHtml();
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
 
     // 按钮点击事件处理程序
-    button.querySelector(`#copy-${classText}`).addEventListener('click', () => navigator.clipboard.writeText(newUrl));
+    button.querySelector('[data-action="copy"]').addEventListener('click', () => GM_setClipboard(newUrl, 'text'));
 
     // 发起fetch请求获取图片内容
-    button.querySelector(`#download-${classText}`).addEventListener('click', () => {
+    button.querySelector('[data-action="download"]').addEventListener('click', () => {
+      const tweet = image.closest('article, [data-testid="cellInnerDiv"], [role="dialog"]');
+      const like = queryLikeBtn(tweet);
+      const time = tweet?.querySelector('time');
       // 根据配置决定是否自动点赞
       if (autoLike) {
-        console.log(like);
-
         if (like) {
           like.click();
         }
       }
 
-      let url = null;
-      if (parentElement.querySelector('a')) {
-        url = parentElement.querySelector('a').href.replace(/\/photo\/\d+$/, '');
-      } else {
-        let link = parentElement.querySelector('link[rel="canonical"]');
-      }
+      const link = image.closest('a[href*="/status/"]') || time?.closest('a[href*="/status/"]');
+      const url =
+        (link?.href || (/\/status\/\d+/.test(window.location.pathname) ? window.location.href : '')).replace(
+          /\/photo\/\d+(?:[?#].*)?$/,
+          '',
+        ) || null;
 
       let date = new Date();
       if (time) {
@@ -664,7 +583,7 @@
     });
 
     // 发起分享图片
-    button.querySelector(`#share-${classText}`).addEventListener('click', () => {
+    button.querySelector('[data-action="share"]').addEventListener('click', () => {
       GM_xmlhttpRequest({
         method: 'POST',
         url: share_url, // 目标 URL
@@ -686,18 +605,7 @@
     });
 
     parentElement.appendChild(button);
-  }
-
-  function getParentByNum(element, number) {
-    let ancestor = element;
-    for (let i = 0; i < number; i++) {
-      if (ancestor.parentElement) {
-        ancestor = ancestor.parentElement;
-      } else {
-        break;
-      }
-    }
-    return ancestor;
+    return button;
   }
 
   /**
@@ -708,12 +616,5 @@
     const url = new URL(urlString);
     url.searchParams.set('name', 'orig');
     return url.toString();
-  }
-
-  /**
-   * @param {number} max
-   */
-  function getRandomIntExclusive(max) {
-    return Math.floor(Math.random() * max);
   }
 })();
