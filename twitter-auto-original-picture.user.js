@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         推特获取原图
 // @namespace    https://github.com/MuXia-0326/twitter-auto-original-picture
-// @version      1.28
+// @version      1.30
 // @description  推特在新标签页打开图片自动原图
 // @author       Mossia
 // @icon         https://raw.githubusercontent.com/MuXia-0326/drawio/master/angri.png
@@ -24,11 +24,13 @@
   const CONFIG_KEY = 'twitter_auto_like';
   const CONFIG_COPY_KEY = 'twitter_copy_replace';
   const CONFIG_SHOW_BTN_KEY = 'twitter_show_settings_btn';
+  const CONFIG_SHOW_SHARE_BTN_KEY = 'twitter_show_share_btn';
   let autoLike = GM_getValue(CONFIG_KEY, true); // 默认开启自动点赞
   let copyReplace = GM_getValue(CONFIG_COPY_KEY, true); // 默认开启复制链接替换
   let showSettingsBtn = GM_getValue(CONFIG_SHOW_BTN_KEY, true); // 默认显示设置按钮
+  let showShareBtn = GM_getValue(CONFIG_SHOW_SHARE_BTN_KEY, false);
 
-  let share_url = '';
+  let share_url = 'https://api.mossia.top/share/image';
 
   let userName = '';
   const imageButtons = new WeakMap();
@@ -80,6 +82,10 @@
   }
 
   .share-btn {
+  }
+
+  .twitter-hide-share-btn .share-btn {
+    display: none !important;
   }
 
   /* 配置面板样式 */
@@ -225,6 +231,7 @@
   let styleTag = document.createElement('style');
   styleTag.innerText = css;
   document.head.append(styleTag);
+  document.documentElement.classList.toggle('twitter-hide-share-btn', !showShareBtn);
 
   // 创建配置面板
   function createConfigPanel() {
@@ -257,6 +264,15 @@
             <div class="config-description">在页面左下角显示设置按钮（关闭后可通过油猴菜单打开设置）</div>
           </div>
           <div class="toggle-switch ${showSettingsBtn ? 'active' : ''}" id="showBtnToggle">
+            <div class="toggle-slider"></div>
+          </div>
+        </div>
+        <div class="config-item">
+          <div>
+            <div class="config-label">显示分享按钮</div>
+            <div class="config-description">在图片工具栏中显示分享原图按钮</div>
+          </div>
+          <div class="toggle-switch ${showShareBtn ? 'active' : ''}" id="showShareBtnToggle">
             <div class="toggle-slider"></div>
           </div>
         </div>
@@ -293,6 +309,13 @@
       showBtnToggle.classList.toggle('active', tempShowSettingsBtn);
     });
 
+    const showShareBtnToggle = modal.querySelector('#showShareBtnToggle');
+    let tempShowShareBtn = showShareBtn;
+    showShareBtnToggle.addEventListener('click', () => {
+      tempShowShareBtn = !tempShowShareBtn;
+      showShareBtnToggle.classList.toggle('active', tempShowShareBtn);
+    });
+
     // 取消按钮
     modal.querySelector('#configCancel').addEventListener('click', () => {
       modal.remove();
@@ -304,10 +327,13 @@
       copyReplace = tempCopyReplace;
       const oldShowSettingsBtn = showSettingsBtn;
       showSettingsBtn = tempShowSettingsBtn;
+      showShareBtn = tempShowShareBtn;
 
       GM_setValue(CONFIG_KEY, autoLike);
       GM_setValue(CONFIG_COPY_KEY, copyReplace);
       GM_setValue(CONFIG_SHOW_BTN_KEY, showSettingsBtn);
+      GM_setValue(CONFIG_SHOW_SHARE_BTN_KEY, showShareBtn);
+      document.documentElement.classList.toggle('twitter-hide-share-btn', !showShareBtn);
 
       // 如果设置按钮显示状态改变，更新按钮显示
       if (oldShowSettingsBtn !== showSettingsBtn) {
@@ -375,14 +401,221 @@
   }
 
   function getUserName() {
-    const account = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-    if (account) {
-      userName = account.textContent.trim();
+    const profileHandle = [...document.querySelectorAll(
+      'a[data-testid="AppTabBar_Profile_Link"][href], nav a[href], [role="navigation"] a[href], a[aria-label][href]',
+    )]
+      .map((profileLink) => {
+        const profileLabel = [
+          profileLink.getAttribute('aria-label'),
+          profileLink.getAttribute('title'),
+          profileLink.textContent,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (
+          profileLink.getAttribute('data-testid') !== 'AppTabBar_Profile_Link' &&
+          !/^(?:个人资料|個人資料|profile)$/i.test(profileLabel)
+        ) {
+          return '';
+        }
+        try {
+          const profileUrl = new URL(profileLink.href, window.location.href);
+          const handle = profileUrl.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/?$/)?.[1] || '';
+          return /^(?:www\.)?(?:x|twitter)\.com$/.test(profileUrl.hostname) ? handle : '';
+        } catch {
+          return '';
+        }
+      })
+      .find(Boolean) || '';
+    const accounts = [...document.querySelectorAll(
+      '[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"], ' +
+      '[aria-label*="账号菜单"], [aria-label*="账户菜单"], [aria-label*="帳戶選單"], [aria-label*="Account menu" i]',
+    )];
+    const isHidden = (account) => Boolean(account.closest('[hidden], [aria-hidden="true"]'));
+    // 弹窗可能隐藏背景导航，但其中的账号信息仍可用于收藏
+    accounts.sort((left, right) => Number(isHidden(left)) - Number(isHidden(right)));
+    const genericLabel = /^(?:账号菜单|账户菜单|帳戶選單|个人资料|個人資料|头像|頭像|图像|圖片|account menu|profile|avatar|image)$/i;
+
+    for (const account of accounts) {
+      const text = account.textContent.replace(/\s+/g, ' ').trim();
+      const label = account.getAttribute('aria-label') || '';
+      const avatar = account.querySelector('[data-testid^="UserAvatar-Container-"]');
+      const handle =
+        text.match(/@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/)?.[1] ||
+        label.match(/@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])/)?.[1] ||
+        avatar?.getAttribute('data-testid').match(/^UserAvatar-Container-([A-Za-z0-9_]{1,15})$/)?.[1] ||
+        profileHandle;
+
+      if (handle && profileHandle && handle.toLowerCase() !== profileHandle.toLowerCase()) {
+        continue;
+      }
+      if (text && !genericLabel.test(text)) {
+        const displayName = handle
+          ? text.replace(new RegExp(`@${handle}(?![A-Za-z0-9_])`, 'i'), '').replace(/\s+/g, ' ').trim()
+          : text;
+        userName = handle && displayName ? `${displayName}(@${handle})` : displayName || `@${handle}`;
+        return userName;
+      }
+
+      const name = account.querySelector('img[alt]')?.getAttribute('alt')?.trim() || '';
+      if (name && !genericLabel.test(name)) {
+        userName = handle && name !== `@${handle}` ? `${name}(@${handle})` : name;
+        return userName;
+      }
+      if (handle) {
+        userName = `@${handle}`;
+        return userName;
+      }
+      if (label.trim() && !genericLabel.test(label.trim()) && !/菜单|選單|menu|profile/i.test(label)) {
+        userName = label.trim();
+        return userName;
+      }
+    }
+
+    userName = profileHandle ? `@${profileHandle}` : '';
+    return userName;
+  }
+
+  function normalizeTweetUrl(value) {
+    if (!value) {
+      return null;
+    }
+    try {
+      const link = new URL(value, window.location.href);
+      const path = link.pathname.match(/^\/(?:[A-Za-z0-9_]{1,15}\/status|i\/web\/status)\/\d+(?=\/|$)/)?.[0];
+      if (link.protocol === 'https:' && /^(?:www\.)?(?:x|twitter)\.com$/.test(link.hostname) && path) {
+        return `https://x.com${path}`;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  function getPictureKey(source) {
+    try {
+      const url = new URL(source, window.location.href);
+      return url.hostname === 'pbs.twimg.com' && url.pathname.startsWith('/media/') ? url.pathname : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getTweetContext(image, pageUrl = window.location.href) {
+    // 内层图片容器可能没有时间节点，优先使用所属推文
+    const article = image.closest('article, [data-testid="tweet"]');
+    const cell = image.closest('[data-testid="cellInnerDiv"]');
+    const dialog = image.closest('[role="dialog"]');
+    const tweet = article || cell || dialog;
+    const scopes = article ? [article] : [];
+    for (let scope = cell; scope && scope !== dialog; scope = scope.parentElement?.closest('[data-testid="cellInnerDiv"]')) {
+      if ((article && !article.contains(scope)) || (dialog && !dialog.contains(scope))) {
+        break;
+      }
+      scopes.push(scope);
+    }
+    let url = normalizeTweetUrl(image.closest('a[href*="/status/"]')?.href);
+    let time = null;
+
+    for (const scope of scopes) {
+      const times = [...scope.querySelectorAll('time')].filter(
+        (item) => item.closest('article, [data-testid="tweet"]') === article,
+      );
+      time = times.find((item) => {
+        const timeUrl = normalizeTweetUrl(item.closest('a[href*="/status/"]')?.href);
+        return timeUrl && (!url || timeUrl === url);
+      }) || null;
+      url = url || normalizeTweetUrl(time?.closest('a[href*="/status/"]')?.href);
+      if (!url) {
+        const links = [...scope.querySelectorAll('a[href*="/status/"]')].filter(
+          (item) => item.closest('article, [data-testid="tweet"]') === article,
+        );
+        const urls = [...new Set(links.map((item) => normalizeTweetUrl(item.href)).filter(Boolean))];
+        url = urls.length === 1 ? urls[0] : null;
+      }
+      if (url && time) {
+        break;
+      }
+    }
+
+    // 图片弹窗中的回复属于其他推文，只匹配当前图片对应的链接和时间
+    if (!url && !article && (dialog || !cell)) {
+      url = normalizeTweetUrl(pageUrl);
+    }
+    if (dialog && !article) {
+      const pictureKey = getPictureKey(image.src);
+      for (const original of document.querySelectorAll('img[src*="pbs.twimg.com/media/"]')) {
+        if (original.closest('[role="dialog"]') || getPictureKey(original.src) !== pictureKey) {
+          continue;
+        }
+        const context = getTweetContext(original, pageUrl);
+        if (context.url && (!url || context.url === url)) {
+          url = context.url;
+          time = time || context.time;
+          break;
+        }
+      }
+      if (url) {
+        time = time || [...dialog.querySelectorAll('time')].find(
+          (item) => normalizeTweetUrl(item.closest('a[href*="/status/"]')?.href) === url,
+        ) || null;
+      }
+    }
+    return { tweet, url, time };
+  }
+
+  async function collectPicture(image, pictureUrl, context) {
+    const pageUrl = window.location.href;
+    const pictureKey = getPictureKey(pictureUrl);
+    let createBy = getUserName();
+
+    for (let attempt = 0; attempt < 4 && (!createBy || !context.url); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      createBy = getUserName();
+      if (image.isConnected && getPictureKey(image.src) === pictureKey) {
+        const current = getTweetContext(image, pageUrl);
+        if (!context.url || context.url === current.url) {
+          context = { ...current, url: context.url || current.url, time: context.time || current.time };
+        }
+      }
+    }
+
+    if (!createBy || !context.url) {
+      console.warn('收藏信息不完整，已跳过本次收藏', { missingUserName: !createBy, missingTweetUrl: !context.url });
       return;
     }
 
-    const mobileAccount = document.querySelector('[data-testid="DashButton_ProfileIcon_Link"]');
-    userName = mobileAccount?.getAttribute('aria-label')?.trim() || '';
+    const parsedDate = new Date(context.time?.getAttribute('datetime') || Date.now());
+    const date = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+    const formattedDate =
+      date.getFullYear() +
+      '-' +
+      String(date.getMonth() + 1).padStart(2, '0') +
+      '-' +
+      String(date.getDate()).padStart(2, '0') +
+      ' ' +
+      String(date.getHours()).padStart(2, '0') +
+      ':' +
+      String(date.getMinutes()).padStart(2, '0') +
+      ':' +
+      String(date.getSeconds()).padStart(2, '0');
+
+    GM_xmlhttpRequest({
+      method: 'POST',
+      url: 'https://api.mossia.top/add/xPicture',
+      headers: { 'Content-Type': 'application/json' },
+      data: JSON.stringify({ url: context.url, pictureUrl, xCreateDate: formattedDate, createBy }),
+      onload: function (response) {
+        if (response.status < 200 || response.status >= 300) {
+          console.error('收藏图片失败，HTTP 状态码：', response.status);
+        }
+      },
+      onerror: function (error) {
+        console.error('收藏图片失败：', error);
+      },
+    });
   }
 
   function copy(event) {
@@ -497,40 +730,14 @@
 
     // 发起fetch请求获取图片内容
     button.querySelector('[data-action="download"]').addEventListener('click', () => {
-      const tweet = image.closest('article, [data-testid="cellInnerDiv"], [role="dialog"]');
-      const like = queryLikeBtn(tweet);
-      const time = tweet?.querySelector('time');
+      const context = getTweetContext(image);
+      const like = queryLikeBtn(context.tweet);
       // 根据配置决定是否自动点赞
       if (autoLike) {
         if (like) {
           like.click();
         }
       }
-
-      const link = image.closest('a[href*="/status/"]') || time?.closest('a[href*="/status/"]');
-      const url =
-        (link?.href || (/\/status\/\d+/.test(window.location.pathname) ? window.location.href : '')).replace(
-          /\/photo\/\d+(?:[?#].*)?$/,
-          '',
-        ) || null;
-
-      let date = new Date();
-      if (time) {
-        date = new Date(time.getAttribute('datetime'));
-      }
-
-      let formattedDate =
-        date.getFullYear() +
-        '-' +
-        String(date.getMonth() + 1).padStart(2, '0') +
-        '-' + // 月份从 0 开始，需要加 1
-        String(date.getDate()).padStart(2, '0') +
-        ' ' +
-        String(date.getHours()).padStart(2, '0') +
-        ':' +
-        String(date.getMinutes()).padStart(2, '0') +
-        ':' +
-        String(date.getSeconds()).padStart(2, '0');
 
       fetch(newUrl)
         .then(function (response) {
@@ -561,25 +768,7 @@
           console.error('下载失败：', error);
         });
 
-      GM_xmlhttpRequest({
-        method: 'POST',
-        url: 'https://api.mossia.top/add/xPicture',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        data: JSON.stringify({
-          url: url,
-          pictureUrl: newUrl,
-          xCreateDate: formattedDate,
-          createBy: userName,
-        }),
-        onload: function (response) {
-          let result = JSON.parse(response.responseText);
-        },
-        onerror: function (error) {
-          console.error('Request failed:', error);
-        },
-      });
+      collectPicture(image, newUrl, context).catch((error) => console.error('收藏图片失败：', error));
     });
 
     // 发起分享图片
